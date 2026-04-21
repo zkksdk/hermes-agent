@@ -5667,6 +5667,8 @@ class HermesCLI:
             self._handle_skin_command(cmd_original)
         elif canonical == "voice":
             self._handle_voice_command(cmd_original)
+        elif canonical == "dashboard":
+            self._handle_dashboard_command()
         else:
             # Check for user-defined quick commands (bypass agent loop, no LLM call)
             base_cmd = cmd_lower.split()[0]
@@ -6315,6 +6317,20 @@ class HermesCLI:
         print("  Note: banner colors will update on next session start.")
         if self._apply_tui_skin_style():
             print("  Prompt + TUI colors updated.")
+
+    def _handle_dashboard_command(self):
+        """Handle /dashboard — launch the full-screen live console dashboard."""
+        try:
+            from hermes_cli.dashboard import run_dashboard
+            import threading
+            stop_event = threading.Event()
+            print("\n[cyan]Launching Hermes Dashboard...[/cyan]")
+            print("[dim]Press Ctrl+C or q to exit[/dim]\n")
+            run_dashboard(stop_event, refresh_interval=5.0)
+        except ImportError:
+            print("[red]Dashboard module not found. Make sure it was installed.[/red]")
+        except Exception as e:
+            print(f"[red]Dashboard error: {e}[/red]")
 
     def _toggle_verbose(self):
         """Cycle tool progress mode: off → new → all → verbose → off."""
