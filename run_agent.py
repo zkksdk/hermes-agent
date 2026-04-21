@@ -3203,6 +3203,47 @@ class AIAgent:
             "budget_max": self.iteration_budget.max_total,
         }
 
+    def get_active_children_summary(self) -> List[dict]:
+        """Return a list of summaries for all currently-running child agents.
+
+        Each entry contains session_id, activity snapshot, and delegate depth.
+        Returns an empty list if no children are active.
+        """
+        with self._active_children_lock:
+            children = list(self._active_children)
+
+        summaries = []
+        for child in children:
+            try:
+                activity = child.get_activity_summary()
+                summaries.append({
+                    "session_id": getattr(child, "session_id", None),
+                    "delegate_depth": getattr(child, "_delegate_depth", 0),
+                    "model": getattr(child, "model", None),
+                    "activity": activity,
+                })
+            except Exception:
+                summaries.append({
+                    "session_id": getattr(child, "session_id", None),
+                    "delegate_depth": getattr(child, "_delegate_depth", 0),
+                    "model": getattr(child, "model", None),
+                    "activity": None,
+                })
+        return summaries
+
+    @staticmethod
+    def get_all_subagent_runs() -> List[dict]:
+        """Return all persisted subagent run records from disk.
+
+        Records are written by delegate_tool.py when each subagent completes
+        (or errors).  Useful for auditing completed delegations across sessions.
+        """
+        try:
+            from tools.delegate_tool import _get_all_subagent_runs as _get_runs
+            return _get_runs()
+        except Exception:
+            return []
+
     def shutdown_memory_provider(self, messages: list = None) -> None:
         """Shut down the memory provider and context engine — call at actual session boundaries.
 

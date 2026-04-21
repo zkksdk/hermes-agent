@@ -3740,7 +3740,84 @@ class HermesCLI:
             f"Agent Running: {'Yes' if is_running else 'No'}",
         ])
         self.console.print("\n".join(lines), highlight=False, markup=False)
-    
+
+    def _handle_tasks_command(self, cmd_original: str):
+        """Show running and recent subagent tasks."""
+        import shlex
+        from run_agent import AIAgent
+
+        # Parse optional subcommand
+        parts = cmd_original.strip().split()
+        subcmd = parts[1].lower() if len(parts) > 1 else "running"
+
+        agent = getattr(self, "agent", None)
+
+        # Section 1: currently-running children
+        running = []
+        if agent is not None:
+            try:
+                running = agent.get_active_children_summary()
+            except Exception as exc:
+                self.console.print(f"[warning]Could not get running tasks: {exc}[/warning]")
+                running = []
+
+        # Section 2: persisted runs from disk
+        persisted = []
+        try:
+            persisted = AIAgent.get_all_subagent_runs()
+        except Exception:
+            pass
+
+        self.console.print("\n[bold]Hermes Subagent Tasks[/bold]\n")
+
+        # Running children
+        self.console.print(f"[bold]Running ({len(running)})[/bold]")
+        if not running:
+            self.console.print("  (none)")
+        else:
+            for child in running:
+                sid = child.get("session_id") or "(unknown)"
+                depth = child.get("delegate_depth", 0)
+                model = child.get("model") or "(unknown)"
+                activity = child.get("activity")
+                if activity:
+                    desc = activity.get("last_activity_desc", "initializing")
+                    secs = activity.get("seconds_since_activity", 0)
+                    self.console.print(
+                        f"  [cyan]{sid}[/cyan]  depth={depth}  model={model}\n"
+                        f"    {desc} ({secs}s ago)"
+                    )
+                else:
+                    self.console.print(f"  [cyan]{sid}[/cyan]  depth={depth}  model={model}")
+
+        self.console.print("")
+
+        # Persisted recent runs
+        if subcmd in ("recent", "all"):
+            self.console.print(f"[bold]Recent ({len(persisted)})[/bold]")
+            if not persisted:
+                self.console.print("  (none)")
+            else:
+                # Show most recent first, limit to 20
+                for rec in sorted(persisted, key=lambda r: r.get("endedAt", 0), reverse=True)[:20]:
+                    rid = rec.get("runId", "?")
+                    status = rec.get("status", "?")
+                    task = rec.get("task", "")[:60]
+                    outcome = rec.get("outcome", {})
+                    exit_st = outcome.get("status", "?") if isinstance(outcome, dict) else "?"
+                    ended = rec.get("endedAt")
+                    ts = ""
+                    if ended:
+                        try:
+                            ts = datetime.fromtimestamp(ended).strftime("%Y-%m-%d %H:%M")
+                        except Exception:
+                            ts = str(ended)
+                    color = "green" if status == "completed" else "red" if status == "error" else "yellow"
+                    self.console.print(
+                        f"  [{color}]{status}[/{color}]  [{color}]{exit_st}[/{color}]  "
+                        f"{ts}  {task}"
+                    )
+
     def _fast_command_available(self) -> bool:
         try:
             from hermes_cli.models import model_supports_fast_mode
@@ -5507,6 +5584,8 @@ class HermesCLI:
             self._show_gateway_status()
         elif canonical == "status":
             self._show_session_status()
+        elif canonical == "tasks":
+            self._handle_tasks_command(cmd_original)
         elif canonical == "statusbar":
             self._status_bar_visible = not self._status_bar_visible
             state = "visible" if self._status_bar_visible else "hidden"

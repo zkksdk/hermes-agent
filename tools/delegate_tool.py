@@ -26,6 +26,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional
 
 from toolsets import TOOLSETS
+from hermes_constants import get_hermes_home
 
 
 # Tools that children must never have access to
@@ -80,6 +81,48 @@ def _get_max_concurrent_children() -> int:
 DEFAULT_MAX_ITERATIONS = 50
 _HEARTBEAT_INTERVAL = 30  # seconds between parent activity heartbeats during delegation
 DEFAULT_TOOLSETS = ["terminal", "file", "web"]
+_SUBAGENT_RUNS_FILE = os.path.join(get_hermes_home(), "subagent-runs.json")
+
+
+# ---------------------------------------------------------------------------
+# SubagentRunRecord persistence
+# ---------------------------------------------------------------------------
+
+def _load_subagent_runs() -> Dict[str, dict]:
+    """Load persisted subagent run records from disk."""
+    try:
+        if os.path.exists(_SUBAGENT_RUNS_FILE):
+            with open(_SUBAGENT_RUNS_FILE, "r") as f:
+                return json.load(f)
+    except Exception as exc:
+        logger.warning("Could not load subagent-runs.json: %s", exc)
+    return {}
+
+
+def _save_subagent_runs(runs: Dict[str, dict]) -> None:
+    """Atomically write subagent run records to disk."""
+    tmp = _SUBAGENT_RUNS_FILE + ".tmp"
+    try:
+        with open(tmp, "w") as f:
+            json.dump(runs, f, indent=2, default=str)
+        os.replace(tmp, _SUBAGENT_RUNS_FILE)
+    except Exception as exc:
+        logger.warning("Could not save subagent-runs.json: %s", exc)
+
+
+def _persist_subagent_run(record: dict) -> None:
+    """Add or update a single subagent run record."""
+    runs = _load_subagent_runs()
+    run_id = record.get("runId")
+    if run_id:
+        runs[run_id] = record
+        _save_subagent_runs(runs)
+
+
+def _get_all_subagent_runs() -> List[dict]:
+    """Return all persisted subagent run records as a list."""
+    runs = _load_subagent_runs()
+    return list(runs.values())
 
 
 def check_delegate_requirements() -> bool:
@@ -563,12 +606,33 @@ def _run_single_child(
         if status == "failed":
             entry["error"] = result.get("error", "Subagent did not produce a response.")
 
+        # Persist the completed run record
+        child_session_id = getattr(child, "session_id", None) if child else None
+        parent_session_id = getattr(parent_agent, "session_id", None) if parent_agent else None
+        record = {
+            "runId": f"delegate_{int(time.time() * 1000)}_{task_index}",
+            "childSessionKey": child_session_id,
+            "controllerSessionKey": parent_session_id,
+            "requesterSessionKey": parent_session_id,
+            "task": goal[:200] if goal else "",
+            "taskKind": "delegated",
+            "status": status,
+            "createdAt": int(child_start),
+            "startedAt": int(child_start),
+            "endedAt": int(time.time()),
+            "outcome": {
+                "status": exit_reason,
+                "frozenResultText": summary[:500] if summary else None,
+            },
+        }
+        _persist_subagent_run(record)
+
         return entry
 
     except Exception as exc:
         duration = round(time.monotonic() - child_start, 2)
         logging.exception(f"[subagent-{task_index}] failed")
-        return {
+        entry = {
             "task_index": task_index,
             "status": "error",
             "summary": None,
@@ -576,6 +640,24 @@ def _run_single_child(
             "api_calls": 0,
             "duration_seconds": duration,
         }
+        # Persist error run record
+        child_session_id = getattr(child, "session_id", None) if child else None
+        parent_session_id = getattr(parent_agent, "session_id", None) if parent_agent else None
+        record = {
+            "runId": f"delegate_{int(time.time() * 1000)}_{task_index}",
+            "childSessionKey": child_session_id,
+            "controllerSessionKey": parent_session_id,
+            "requesterSessionKey": parent_session_id,
+            "task": goal[:200] if goal else "",
+            "taskKind": "delegated",
+            "status": "error",
+            "createdAt": int(child_start),
+            "startedAt": int(child_start),
+            "endedAt": int(time.time()),
+            "outcome": {"status": "error", "error": str(exc)[:200]},
+        }
+        _persist_subagent_run(record)
+        return entry
 
     finally:
         # Stop the heartbeat thread so it doesn't keep touching parent activity
